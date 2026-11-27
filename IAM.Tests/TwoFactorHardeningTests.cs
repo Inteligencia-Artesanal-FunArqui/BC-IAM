@@ -50,7 +50,7 @@ public class TwoFactorHardeningTests
     {
         public string GenerateToken(User user, string? role = null) => "jwt";
         public Task<int?> ValidateToken(string token) => throw new NotImplementedException();
-        public Task<OsitoPolar.IAM.Service.Infrastructure.Tokens.JWT.Services.TokenPrincipal?> ValidateTokenPrincipal(string token) => throw new NotImplementedException();
+        public Task<TokenPrincipal?> ValidateTokenPrincipal(string token) => throw new NotImplementedException();
     }
 
     private sealed class Roles : IUserRoleResolver { public Task<string?> ResolveRoleAsync(User user) => Task.FromResult<string?>("owner"); }

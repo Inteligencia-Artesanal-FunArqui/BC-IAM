@@ -47,6 +47,10 @@ namespace OsitoPolar.IAM.Service.Migrations
                         .HasColumnType("longtext")
                         .HasColumnName("two_factor_secret");
 
+                    b.Property<bool>("TwoFactorSetupPending")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("two_factor_setup_pending");
+
                     b.Property<DateTimeOffset?>("UpdatedDate")
                         .HasColumnType("datetime")
                         .HasColumnName("updated_at");

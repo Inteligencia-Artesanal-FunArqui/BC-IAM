@@ -622,7 +622,19 @@ public class AuthenticationController(
                 return NotFound(new { message = "User not found" });
             }
 
+            // The secret shown in the QR must be the one enable-2fa / verify-2fa check, so it is stored.
+            // Not while 2FA is on: that would silently replace a working authenticator.
+            if (user.TwoFactorEnabled)
+                return Conflict(new ProblemDetails
+                {
+                    Status = 409, Title = "Conflict",
+                    Detail = "Two-factor authentication is already enabled. Disable it first to set it up again."
+                });
+
             var twoFactorSetup = twoFactorService.GenerateTwoFactorSecret(user.Username);
+            user.SetTwoFactorSecret(twoFactorSetup.Secret);
+            userRepository.Update(user);
+            await unitOfWork.CompleteAsync();
 
             return Ok(new
             {
@@ -692,9 +704,29 @@ public class AuthenticationController(
     {
         var denied = EnsureCallerIs(request.Username);
         if (denied != null) return denied;
+        var caller = HttpContext.GetCaller()!;
         try
         {
-            var command = new DisableTwoFactorCommand(HttpContext.GetCaller()!.Username);
+            // A stolen session must not be able to switch 2FA off: the current TOTP code is required.
+            if (caller.TwoFactorEnabled)
+            {
+                if (twoFactorGuard.IsBlocked(caller.Username))
+                {
+                    Response.Headers["Retry-After"] = twoFactorGuard.RetryAfterSeconds.ToString();
+                    return StatusCode(StatusCodes.Status429TooManyRequests, new ProblemDetails
+                    { Status = 429, Title = "Too Many Requests", Detail = "Too many failed verification attempts. Try again later." });
+                }
+                if (string.IsNullOrWhiteSpace(request.Code))
+                    return BadRequest(new ProblemDetails { Status = 400, Title = "Bad Request", Detail = "A 2FA code is required to disable two-factor authentication." });
+                if (string.IsNullOrEmpty(caller.TwoFactorSecret) || !twoFactorService.ValidateTwoFactorCode(caller.TwoFactorSecret, request.Code))
+                {
+                    twoFactorGuard.RecordFailure(caller.Username);
+                    return CallerExtensions.Unauthorized();
+                }
+                twoFactorGuard.Reset(caller.Username);
+            }
+
+            var command = new DisableTwoFactorCommand(caller.Username);
             await userCommandService.Handle(command);
 
             return Ok(new { message = "Two-factor authentication disabled successfully" });

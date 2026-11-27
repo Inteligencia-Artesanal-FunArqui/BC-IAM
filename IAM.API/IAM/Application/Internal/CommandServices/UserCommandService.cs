@@ -51,7 +51,7 @@ public class UserCommandService(
             var twoFactorSetup = twoFactorService.GenerateTwoFactorSecret(user.Username);
 
             // Save the secret to the user (but don't enable 2FA yet)
-            user.SetTwoFactorSecret(twoFactorSetup.Secret);
+            user.BeginTwoFactorSetup(twoFactorSetup.Secret);
             userRepository.Update(user);
             await unitOfWork.CompleteAsync();
 
@@ -60,8 +60,9 @@ public class UserCommandService(
             return (user, string.Empty);
         }
 
+        // Setup started but never confirmed: no token until a valid code is verified (setup is not skippable).
         // If 2FA is enabled, don't generate token yet (user must verify code)
-        if (user.TwoFactorEnabled)
+        if (user.TwoFactorEnabled || user.TwoFactorSetupPending)
         {
             // Return user with empty token (frontend will prompt for 2FA code)
             return (user, string.Empty);

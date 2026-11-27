@@ -24,6 +24,8 @@ public partial class User(string username, string passwordHash)
     // Two-Factor Authentication fields
     [JsonIgnore] public string? TwoFactorSecret { get; private set; }
     public bool TwoFactorEnabled { get; private set; }
+    /// <summary>True from the first sign-in until the user confirms a code: the account cannot log in without finishing 2FA setup.</summary>
+    public bool TwoFactorSetupPending { get; private set; }
     public bool PasswordMustChange { get; private set; }
 
     /**
@@ -59,6 +61,14 @@ public partial class User(string username, string passwordHash)
      * <param name="secret">The Base32-encoded secret key</param>
      * <returns>The updated user</returns>
      */
+    /// <summary>First sign-in: store the secret and require the user to confirm it before any token is issued.</summary>
+    public User BeginTwoFactorSetup(string secret)
+    {
+        TwoFactorSecret = secret;
+        TwoFactorSetupPending = true;
+        return this;
+    }
+
     public User SetTwoFactorSecret(string secret)
     {
         TwoFactorSecret = secret;
@@ -77,6 +87,7 @@ public partial class User(string username, string passwordHash)
             throw new InvalidOperationException("Cannot enable 2FA without a secret. Generate a secret first.");
 
         TwoFactorEnabled = true;
+        TwoFactorSetupPending = false;
         return this;
     }
 
