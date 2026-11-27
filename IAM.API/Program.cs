@@ -1,3 +1,5 @@
+using OsitoPolar.Shared.Resilience;
+using OsitoPolar.Shared.Health;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
 using OsitoPolar.IAM.Service.Domain.Repositories;
@@ -104,7 +106,7 @@ builder.Services.AddHttpClient<INotificationsHttpFacade, NotificationsHttpFacade
     client.BaseAddress = new Uri(notificationsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-}).AddHttpMessageHandler<ServiceTokenHandler>();
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // Profiles Service - for creating profiles and checking email existence
 var profilesServiceUrl = builder.Configuration["ServiceUrls:ProfilesService"]
@@ -114,7 +116,7 @@ builder.Services.AddHttpClient<IProfilesHttpFacade, ProfilesHttpFacade>(client =
     client.BaseAddress = new Uri(profilesServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-}).AddHttpMessageHandler<ServiceTokenHandler>();
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // WorkOrders Service - optional: links an IAM user to a technician (role "technician" in the token)
 var workOrdersServiceUrl = builder.Configuration["ServiceUrls:WorkOrdersService"];
@@ -125,7 +127,7 @@ if (!string.IsNullOrWhiteSpace(workOrdersServiceUrl))
         client.BaseAddress = new Uri(workOrdersServiceUrl);
         client.Timeout = TimeSpan.FromSeconds(10);
         client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-    }).AddHttpMessageHandler<ServiceTokenHandler>();
+    }).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 }
 builder.Services.Configure<OsitoPolar.IAM.Service.Interfaces.REST.ContactSettings>(builder.Configuration.GetSection("Contact"));
 
@@ -137,7 +139,7 @@ builder.Services.AddHttpClient<ISubscriptionsHttpFacade, SubscriptionsHttpFacade
     client.BaseAddress = new Uri(subscriptionsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-}).AddHttpMessageHandler<ServiceTokenHandler>();
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // Equipment Service - for getting equipment statistics in UsersController
 var equipmentServiceUrl = builder.Configuration["ServiceUrls:EquipmentService"]
@@ -147,7 +149,7 @@ builder.Services.AddHttpClient<IEquipmentHttpFacade, EquipmentHttpFacade>(client
     client.BaseAddress = new Uri(equipmentServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-}).AddHttpMessageHandler<ServiceTokenHandler>();
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // ServiceRequests Service - for getting service request statistics in UsersController
 var serviceRequestsServiceUrl = builder.Configuration["ServiceUrls:ServiceRequestsService"]
@@ -157,7 +159,7 @@ builder.Services.AddHttpClient<IServiceRequestsHttpFacade, ServiceRequestsHttpFa
     client.BaseAddress = new Uri(serviceRequestsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-}).AddHttpMessageHandler<ServiceTokenHandler>();
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // ===========================
 // MassTransit + RabbitMQ Configuration
@@ -261,6 +263,8 @@ builder.Services.AddSwaggerGen(options =>
 // ===========================
 // Build Application
 // ===========================
+builder.Services.AddOsitoHealth().AddDbContextReadyCheck<IAMDbContext>();
+
 var app = builder.Build();
 
 // ===========================
@@ -301,6 +305,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapOsitoHealth();
 
 Console.WriteLine("🚀 IAM Service running on port 5001");
 
