@@ -262,7 +262,7 @@ public class RegistrationService : IRegistrationService
             return new RegisterWithPaymentResponse
             {
                 Success = false,
-                ErrorMessage = $"Registration failed: {ex.Message}"
+                ErrorMessage = "Registration failed. Please try again later."
             };
         }
     }
