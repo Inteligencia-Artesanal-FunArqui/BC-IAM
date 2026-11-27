@@ -25,7 +25,8 @@ public class UserCommandService(
     IUnitOfWork unitOfWork,
     ITwoFactorService twoFactorService,
     INotificationsHttpFacade notificationsHttpFacade,
-    IPublishEndpoint publishEndpoint)
+    IPublishEndpoint publishEndpoint,
+    IUserRoleResolver roleResolver)
     : IUserCommandService
 {
     /**
@@ -71,7 +72,7 @@ public class UserCommandService(
 
         // 2FA is configured but disabled - allow login
         Console.WriteLine($"[SignIn] 2FA is disabled for {user.Username} - generating token");
-        var token = tokenService.GenerateToken(user);
+        var token = tokenService.GenerateToken(user, await roleResolver.ResolveRoleAsync(user));
         return (user, token);
     }
 
@@ -200,7 +201,7 @@ public class UserCommandService(
         }
 
         // Generate and return JWT token
-        var token = tokenService.GenerateToken(user);
+        var token = tokenService.GenerateToken(user, await roleResolver.ResolveRoleAsync(user));
         Console.WriteLine($"[VerifyTwoFactor] Token generated for {command.Username}");
 
         return (user, token);

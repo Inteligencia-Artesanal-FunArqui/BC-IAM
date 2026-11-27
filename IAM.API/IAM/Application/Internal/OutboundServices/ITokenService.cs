@@ -2,6 +2,9 @@ using OsitoPolar.IAM.Service.Domain.Model.Aggregates;
 
 namespace OsitoPolar.IAM.Service.Application.Internal.OutboundServices;
 
+/// <summary>Identity carried by a validated token.</summary>
+public sealed record TokenPrincipal(int UserId, string Role);
+
 /**
  * <summary>
  *     The token service interface
@@ -17,9 +20,10 @@ public interface ITokenService
      *     Generate a JWT token
      * </summary>
      * <param name="user">The user to generate the token for</param>
+     * <param name="role">Optional role claim (owner, provider, technician, admin)</param>
      * <returns>The generated token</returns>
      */
-    string GenerateToken(User user);
+    string GenerateToken(User user, string? role = null);
 
     /**
      * <summary>
@@ -29,4 +33,7 @@ public interface ITokenService
      * <returns>The user id if the token is valid, null otherwise</returns>
      */
     Task<int?> ValidateToken(string token);
+
+    /// <summary>Validate a JWT token and return user id and role, or null when invalid.</summary>
+    Task<TokenPrincipal?> ValidateTokenPrincipal(string token);
 }

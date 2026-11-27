@@ -6,6 +6,7 @@ using OsitoPolar.IAM.Service.Application.Internal.OutboundServices;
 using OsitoPolar.IAM.Service.Domain.Model.Commands;
 using OsitoPolar.IAM.Service.Domain.Repositories;
 using OsitoPolar.IAM.Service.Domain.Services;
+using OsitoPolar.IAM.Service.Infrastructure.Pipeline.Middleware;
 using OsitoPolar.IAM.Service.Infrastructure.Pipeline.Middleware.Attributes;
 using OsitoPolar.IAM.Service.Interfaces.REST.Resources;
 using OsitoPolar.IAM.Service.Interfaces.REST.Transform;
@@ -28,8 +29,20 @@ public class AuthenticationController(
     IProfilesHttpFacade profilesFacade,
     ISubscriptionsHttpFacade subscriptionFacade,
     IUnitOfWork unitOfWork,
-    INotificationsHttpFacade notificationFacade) : ControllerBase
+    INotificationsHttpFacade notificationFacade,
+    ILogger<AuthenticationController> logger) : ControllerBase
 {
+    // 2FA management acts only on the authenticated caller. Returns an error result or null when OK.
+    private IActionResult? EnsureCallerIs(string? username)
+    {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return CallerExtensions.Unauthorized();
+        if (!string.IsNullOrWhiteSpace(username) &&
+            !string.Equals(username, caller.Username, StringComparison.OrdinalIgnoreCase))
+            return CallerExtensions.Forbidden("Two-factor settings can only be changed for the authenticated user.");
+        return null;
+    }
+
     private static string GenerateSecurePassword()
     {
         const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*";
@@ -174,10 +187,10 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "An error occurred while signing in");
             return Unauthorized(new
             {
-                message = "An error occurred while signing in",
-                error = ex.Message
+                message = "An error occurred while signing in"
             });
         }
     }
@@ -261,7 +274,8 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
-            return BadRequest(new { message = "Failed to create checkout session", error = ex.Message });
+            logger.LogError(ex, "Failed to create registration checkout session");
+            return BadRequest(new { message = "Failed to create checkout session" });
         }
     }
 
@@ -385,7 +399,8 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
-            return BadRequest(new { message = "Registration failed", error = ex.Message });
+            logger.LogError(ex, "Complete registration failed");
+            return BadRequest(new { message = "Registration failed" });
         }
     }
 
@@ -419,10 +434,11 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Registration with payment failed");
             return BadRequest(new RegisterWithPaymentResponse
             {
                 Success = false,
-                ErrorMessage = $"Registration failed: {ex.Message}"
+                ErrorMessage = "Registration failed"
             });
         }
     }
@@ -492,10 +508,10 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to verify 2FA code");
             return BadRequest(new
             {
-                message = "Failed to verify 2FA code",
-                error = ex.Message
+                message = "Failed to verify 2FA code"
             });
         }
     }
@@ -508,7 +524,6 @@ public class AuthenticationController(
      * <returns>QR code and manual entry key for setting up 2FA</returns>
      */
     [HttpPost("initiate-2fa")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Initiate 2FA setup",
         Description = "Generate QR code and manual entry key to set up or reset two-factor authentication",
@@ -516,9 +531,11 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "2FA setup information generated successfully")]
     public async Task<IActionResult> InitiateTwoFactor([FromBody] UsernameRequest request)
     {
+        var denied = EnsureCallerIs(request.Username);
+        if (denied != null) return denied;
         try
         {
-            var user = await userRepository.FindByUsernameAsync(request.Username);
+            var user = await userRepository.FindByUsernameAsync(HttpContext.GetCaller()!.Username);
             if (user == null)
             {
                 return NotFound(new { message = "User not found" });
@@ -535,10 +552,10 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to initiate 2FA setup");
             return BadRequest(new
             {
-                message = "Failed to initiate 2FA setup",
-                error = ex.Message
+                message = "Failed to initiate 2FA setup"
             });
         }
     }
@@ -551,7 +568,6 @@ public class AuthenticationController(
      * <returns>Success message</returns>
      */
     [HttpPost("enable-2fa")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Enable 2FA",
         Description = "Re-enable two-factor authentication from user settings. Requires verifying a code to ensure user still has access to their authenticator.",
@@ -559,19 +575,21 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "2FA was enabled successfully")]
     public async Task<IActionResult> EnableTwoFactor([FromBody] VerifyTwoFactorResource resource)
     {
+        var denied = EnsureCallerIs(resource.Username);
+        if (denied != null) return denied;
         try
         {
-            var command = new EnableTwoFactorCommand(resource.Username, resource.Code);
+            var command = new EnableTwoFactorCommand(HttpContext.GetCaller()!.Username, resource.Code);
             await userCommandService.Handle(command);
 
             return Ok(new { message = "Two-factor authentication enabled successfully" });
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to enable 2FA");
             return BadRequest(new
             {
-                message = "Failed to enable 2FA",
-                error = ex.Message
+                message = "Failed to enable 2FA"
             });
         }
     }
@@ -584,7 +602,6 @@ public class AuthenticationController(
      * <returns>Success message</returns>
      */
     [HttpPost("disable-2fa")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Disable 2FA",
         Description = "Disable two-factor authentication from user settings. The secret is kept so user can re-enable easily.",
@@ -592,19 +609,21 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "2FA was disabled successfully")]
     public async Task<IActionResult> DisableTwoFactor([FromBody] UsernameRequest request)
     {
+        var denied = EnsureCallerIs(request.Username);
+        if (denied != null) return denied;
         try
         {
-            var command = new DisableTwoFactorCommand(request.Username);
+            var command = new DisableTwoFactorCommand(HttpContext.GetCaller()!.Username);
             await userCommandService.Handle(command);
 
             return Ok(new { message = "Two-factor authentication disabled successfully" });
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to disable 2FA");
             return BadRequest(new
             {
-                message = "Failed to disable 2FA",
-                error = ex.Message
+                message = "Failed to disable 2FA"
             });
         }
     }
@@ -617,17 +636,18 @@ public class AuthenticationController(
      * <returns>2FA status information</returns>
      */
     [HttpGet("2fa-status")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Get 2FA status",
         Description = "Get the two-factor authentication status for a user",
         OperationId = "GetTwoFactorStatus")]
     [SwaggerResponse(StatusCodes.Status200OK, "2FA status retrieved successfully", typeof(TwoFactorStatusResource))]
-    public async Task<IActionResult> GetTwoFactorStatus([FromQuery] string username)
+    public async Task<IActionResult> GetTwoFactorStatus([FromQuery] string? username = null)
     {
+        var denied = EnsureCallerIs(username);
+        if (denied != null) return denied;
         try
         {
-            var user = await userRepository.FindByUsernameAsync(username);
+            var user = await userRepository.FindByUsernameAsync(HttpContext.GetCaller()!.Username);
             if (user == null)
             {
                 return NotFound(new { message = "User not found" });
@@ -643,10 +663,10 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to get 2FA status");
             return BadRequest(new
             {
-                message = "Failed to get 2FA status",
-                error = ex.Message
+                message = "Failed to get 2FA status"
             });
         }
     }

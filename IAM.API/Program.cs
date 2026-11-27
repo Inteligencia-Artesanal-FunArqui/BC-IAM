@@ -104,7 +104,7 @@ builder.Services.AddHttpClient<INotificationsHttpFacade, NotificationsHttpFacade
     client.BaseAddress = new Uri(notificationsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-});
+}).AddHttpMessageHandler<ServiceTokenHandler>();
 
 // Profiles Service - for creating profiles and checking email existence
 var profilesServiceUrl = builder.Configuration["ServiceUrls:ProfilesService"]
@@ -114,7 +114,7 @@ builder.Services.AddHttpClient<IProfilesHttpFacade, ProfilesHttpFacade>(client =
     client.BaseAddress = new Uri(profilesServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-});
+}).AddHttpMessageHandler<ServiceTokenHandler>();
 
 // Subscriptions Service - for validating subscription plans during registration
 var subscriptionsServiceUrl = builder.Configuration["ServiceUrls:SubscriptionsService"]
@@ -124,7 +124,7 @@ builder.Services.AddHttpClient<ISubscriptionsHttpFacade, SubscriptionsHttpFacade
     client.BaseAddress = new Uri(subscriptionsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-});
+}).AddHttpMessageHandler<ServiceTokenHandler>();
 
 // Equipment Service - for getting equipment statistics in UsersController
 var equipmentServiceUrl = builder.Configuration["ServiceUrls:EquipmentService"]
@@ -134,7 +134,7 @@ builder.Services.AddHttpClient<IEquipmentHttpFacade, EquipmentHttpFacade>(client
     client.BaseAddress = new Uri(equipmentServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-});
+}).AddHttpMessageHandler<ServiceTokenHandler>();
 
 // ServiceRequests Service - for getting service request statistics in UsersController
 var serviceRequestsServiceUrl = builder.Configuration["ServiceUrls:ServiceRequestsService"]
@@ -144,7 +144,7 @@ builder.Services.AddHttpClient<IServiceRequestsHttpFacade, ServiceRequestsHttpFa
     client.BaseAddress = new Uri(serviceRequestsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
-});
+}).AddHttpMessageHandler<ServiceTokenHandler>();
 
 // ===========================
 // MassTransit + RabbitMQ Configuration
@@ -179,6 +179,8 @@ Console.WriteLine("✅ MassTransit + RabbitMQ configured for IAM Service");
 // Dependency Injection - Application Services
 // ===========================
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddScoped<IUserRoleResolver, UserRoleResolver>();
+builder.Services.AddTransient<ServiceTokenHandler>();
 builder.Services.AddScoped<IHashingService, HashingService>();
 builder.Services.AddScoped<ITwoFactorService, TwoFactorService>();
 builder.Services.AddScoped<IPaymentProvider, StripePaymentProvider>();
