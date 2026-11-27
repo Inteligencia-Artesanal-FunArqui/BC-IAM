@@ -202,7 +202,9 @@ builder.Services.AddScoped<IRegistrationService, RegistrationService>();
 builder.Services.AddControllers(options =>
 {
     options.Conventions.Add(new KebabCaseRouteNamingConvention());
-});
+})
+    .AddJsonOptions(o => OsitoPolar.IAM.Service.Shared.Contracts.ApiJson.Configure(o.JsonSerializerOptions));
+OsitoPolar.IAM.Service.Shared.Contracts.ApiContractExtensions.AddApiContract(builder.Services);
 
 // ===========================
 // Swagger/OpenAPI Configuration
@@ -275,6 +277,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+OsitoPolar.IAM.Service.Shared.Contracts.ApiContractExtensions.UseApiExceptionHandler(app);
 app.UseCors("AllowAllPolicy");
 
 // Custom JWT Authorization Middleware - validates tokens and sets HttpContext.Items["User"]
