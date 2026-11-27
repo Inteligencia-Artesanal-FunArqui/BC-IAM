@@ -31,7 +31,8 @@ public class AuthenticationController(
     IUnitOfWork unitOfWork,
     INotificationsHttpFacade notificationFacade,
     ILogger<AuthenticationController> logger,
-    TwoFactorGuard twoFactorGuard) : ControllerBase
+    TwoFactorGuard twoFactorGuard,
+    IWorkOrdersHttpFacade? workOrdersFacade = null) : ControllerBase
 {
     // 2FA management acts only on the authenticated caller. Returns an error result or null when OK.
     private IActionResult? EnsureCallerIs(string? username)
@@ -183,6 +184,22 @@ public class AuthenticationController(
                 });
             }
 
+            // Check if the user is a technician linked in WorkOrders
+            var technician = workOrdersFacade == null ? null : await workOrdersFacade.GetTechnicianByUserId(user.Id);
+            if (technician.HasValue)
+            {
+                return Ok(new
+                {
+                    id = user.Id,
+                    username = user.Username,
+                    token,
+                    userType = "Technician",
+                    profileId = technician.Value.technicianId,
+                    technicianId = technician.Value.technicianId,
+                    companyId = technician.Value.companyId
+                });
+            }
+
             // User has no profile yet - return basic authentication
             var resource =
                 AuthenticatedUserResourceFromEntityAssembler.ToResourceFromEntity(user, token);
@@ -196,6 +213,34 @@ public class AuthenticationController(
                 message = "An error occurred while signing in"
             });
         }
+    }
+
+    /// <summary>
+    /// Frontend alias for registration. Registration is paid: with planId/userType/successUrl/cancelUrl it starts the
+    /// Stripe checkout exactly like create-registration-checkout (returns checkoutUrl); the account is created by
+    /// complete-registration after payment. Without a plan it answers 400 explaining what to send.
+    /// </summary>
+    [HttpPost("sign-up")]
+    [AllowAnonymous]
+    [SwaggerOperation(
+        Summary = "Sign up",
+        Description = "Starts the paid registration checkout. Requires planId, userType, successUrl and cancelUrl.",
+        OperationId = "SignUp")]
+    public async Task<IActionResult> SignUp([FromBody] SignUpResource resource)
+    {
+        if (resource.PlanId is null || string.IsNullOrWhiteSpace(resource.UserType)
+            || string.IsNullOrWhiteSpace(resource.SuccessUrl) || string.IsNullOrWhiteSpace(resource.CancelUrl))
+        {
+            return new ObjectResult(new ProblemDetails
+            {
+                Status = 400,
+                Title = "Validation failed",
+                Detail = "Registration is paid: send planId, userType (Owner|Provider), successUrl and cancelUrl to start the checkout."
+            }) { StatusCode = 400 };
+        }
+
+        return await CreateRegistrationCheckout(new CreateRegistrationCheckoutResource(
+            resource.PlanId.Value, resource.UserType, resource.SuccessUrl, resource.CancelUrl));
     }
 
     /**
@@ -518,6 +563,22 @@ public class AuthenticationController(
                     planId = providerData.Value.planId,
                     maxClients = providerData.Value.maxClients,
                     companyName = providerData.Value.companyName
+                });
+            }
+
+            // Check if the user is a technician linked in WorkOrders
+            var technician = workOrdersFacade == null ? null : await workOrdersFacade.GetTechnicianByUserId(user.Id);
+            if (technician.HasValue)
+            {
+                return Ok(new
+                {
+                    id = user.Id,
+                    username = user.Username,
+                    token,
+                    userType = "Technician",
+                    profileId = technician.Value.technicianId,
+                    technicianId = technician.Value.technicianId,
+                    companyId = technician.Value.companyId
                 });
             }
 

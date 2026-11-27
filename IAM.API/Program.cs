@@ -116,6 +116,19 @@ builder.Services.AddHttpClient<IProfilesHttpFacade, ProfilesHttpFacade>(client =
     client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
 }).AddHttpMessageHandler<ServiceTokenHandler>();
 
+// WorkOrders Service - optional: links an IAM user to a technician (role "technician" in the token)
+var workOrdersServiceUrl = builder.Configuration["ServiceUrls:WorkOrdersService"];
+if (!string.IsNullOrWhiteSpace(workOrdersServiceUrl))
+{
+    builder.Services.AddHttpClient<IWorkOrdersHttpFacade, WorkOrdersHttpFacade>(client =>
+    {
+        client.BaseAddress = new Uri(workOrdersServiceUrl);
+        client.Timeout = TimeSpan.FromSeconds(10);
+        client.DefaultRequestHeaders.Add("User-Agent", "IAM-Service/1.0");
+    }).AddHttpMessageHandler<ServiceTokenHandler>();
+}
+builder.Services.Configure<OsitoPolar.IAM.Service.Interfaces.REST.ContactSettings>(builder.Configuration.GetSection("Contact"));
+
 // Subscriptions Service - for validating subscription plans during registration
 var subscriptionsServiceUrl = builder.Configuration["ServiceUrls:SubscriptionsService"]
     ?? throw new InvalidOperationException("SubscriptionsService URL not configured");

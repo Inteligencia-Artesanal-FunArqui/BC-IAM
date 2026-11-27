@@ -8,9 +8,9 @@ namespace OsitoPolar.IAM.Service.Infrastructure.Tokens.JWT.Services;
 
 /// <summary>
 /// Role comes from the profile the user owns (Profiles service); admin is
-/// granted only to usernames listed in TokenSettings:AdminUsernames.
+/// granted only to usernames listed in TokenSettings:AdminUsernames; technician comes from the WorkOrders link.
 /// </summary>
-public class UserRoleResolver(IProfilesHttpFacade profiles, IOptions<TokenSettings> settings) : IUserRoleResolver
+public class UserRoleResolver(IProfilesHttpFacade profiles, IOptions<TokenSettings> settings, IWorkOrdersHttpFacade? workOrders = null) : IUserRoleResolver
 {
     public async Task<string?> ResolveRoleAsync(User user)
     {
@@ -23,6 +23,9 @@ public class UserRoleResolver(IProfilesHttpFacade profiles, IOptions<TokenSettin
             return "owner";
         if (await profiles.GetProviderProfileForAuthByUserId(user.Id) != null)
             return "provider";
+        // A user linked to a technician in WorkOrders signs in with the technician role
+        if (workOrders != null && await workOrders.GetTechnicianByUserId(user.Id) != null)
+            return "technician";
         return null;
     }
 }
