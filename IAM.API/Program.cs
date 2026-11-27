@@ -33,7 +33,8 @@ builder.Services.AddCors(options =>
     options.AddPolicy("AllowAllPolicy",
         policy => policy.AllowAnyOrigin()
             .AllowAnyMethod()
-            .AllowAnyHeader());
+            .AllowAnyHeader()
+            .WithExposedHeaders("Retry-After"));
 });
 
 // ===========================
