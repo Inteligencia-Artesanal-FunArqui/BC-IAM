@@ -30,7 +30,8 @@ public class AuthenticationController(
     ISubscriptionsHttpFacade subscriptionFacade,
     IUnitOfWork unitOfWork,
     INotificationsHttpFacade notificationFacade,
-    ILogger<AuthenticationController> logger) : ControllerBase
+    ILogger<AuthenticationController> logger,
+    TwoFactorGuard twoFactorGuard) : ControllerBase
 {
     // 2FA management acts only on the authenticated caller. Returns an error result or null when OK.
     private IActionResult? EnsureCallerIs(string? username)
@@ -123,6 +124,7 @@ public class AuthenticationController(
                     {
                         requiresTwoFactorSetup = true,
                         username = userFor2FA.Username,
+                        challengeToken = twoFactorGuard.IssueChallenge(userFor2FA.Username),
                         qrCodeDataUrl = qrCodeDataUrl,
                         manualEntryKey = manualEntryKey,
                         message = "First login detected. Please scan the QR code with Google Authenticator and enter the 6-digit code."
@@ -136,6 +138,7 @@ public class AuthenticationController(
                     {
                         requires2FA = true,
                         username = userFor2FA.Username,
+                        challengeToken = twoFactorGuard.IssueChallenge(userFor2FA.Username),
                         message = "Please enter your 6-digit code from Google Authenticator."
                     });
                 }
@@ -459,10 +462,26 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "The 2FA code was verified and user is authenticated", typeof(AuthenticatedUserResource))]
     public async Task<IActionResult> VerifyTwoFactor([FromBody] VerifyTwoFactorResource resource)
     {
+        var attemptUser = resource.Username ?? string.Empty;
+        if (twoFactorGuard.IsBlocked(attemptUser))
+        {
+            Response.Headers["Retry-After"] = twoFactorGuard.RetryAfterSeconds.ToString();
+            return StatusCode(StatusCodes.Status429TooManyRequests, new ProblemDetails
+            {
+                Status = 429, Title = "Too Many Requests",
+                Detail = "Too many failed verification attempts. Try again later."
+            });
+        }
+
+        // Optional hardening: the code step needs the token proving the password step was passed.
+        if (twoFactorGuard.RequireChallenge && !twoFactorGuard.ValidateChallenge(resource.ChallengeToken, attemptUser))
+            return CallerExtensions.Unauthorized();
+
         try
         {
             var command = new VerifyTwoFactorCommand(resource.Username, resource.Code);
             var authenticatedUser = await userCommandService.Handle(command);
+            twoFactorGuard.Reset(attemptUser);
 
             var user = authenticatedUser.user;
             var token = authenticatedUser.token;
@@ -508,6 +527,7 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            twoFactorGuard.RecordFailure(attemptUser);
             logger.LogError(ex, "Failed to verify 2FA code");
             return BadRequest(new
             {

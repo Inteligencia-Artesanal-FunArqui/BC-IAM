@@ -142,7 +142,8 @@ public class IamAuthTests
     }
 
     private static AuthenticationController AuthController() =>
-        new(null!, null!, null!, null!, null!, null!, null!, null!, NullLogger<AuthenticationController>.Instance);
+        new(null!, null!, null!, null!, null!, null!, null!, null!, NullLogger<AuthenticationController>.Instance,
+            new TwoFactorGuard(new TwoFactorSettings(), "unit-test-secret-unit-test-secret-1234"));
 
     private static UsersController UsersCtl() => new(null!, null!, null!, null!, null!);
 

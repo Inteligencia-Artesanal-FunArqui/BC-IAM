@@ -183,6 +183,9 @@ builder.Services.AddScoped<IUserRoleResolver, UserRoleResolver>();
 builder.Services.AddTransient<ServiceTokenHandler>();
 builder.Services.AddScoped<IHashingService, HashingService>();
 builder.Services.AddScoped<ITwoFactorService, TwoFactorService>();
+builder.Services.AddSingleton(sp => new TwoFactorGuard(
+    builder.Configuration.GetSection("TwoFactor").Get<TwoFactorSettings>() ?? new TwoFactorSettings(),
+    builder.Configuration["TokenSettings:Secret"]!));
 builder.Services.AddScoped<IPaymentProvider, StripePaymentProvider>();
 builder.Services.AddScoped<IRegistrationService, RegistrationService>();
 
