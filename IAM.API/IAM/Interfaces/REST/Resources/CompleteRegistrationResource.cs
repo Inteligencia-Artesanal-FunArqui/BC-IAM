@@ -15,5 +15,6 @@ public record CompleteRegistrationResource(
     string PostalCode,
     string Country,
     string? CompanyName = null,
-    string? TaxId = null
+    string? TaxId = null,
+    string? Password = null
 );

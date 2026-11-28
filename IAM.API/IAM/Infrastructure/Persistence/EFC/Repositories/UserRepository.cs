@@ -35,6 +35,11 @@ public class UserRepository(IAMDbContext context) : BaseRepository<User>(context
      * <param name="username">The username to search</param>
      * <returns>True if the user exists, false otherwise</returns>
      */
+    public async Task<User?> FindByRegistrationSessionAsync(string sessionId)
+    {
+        return await Context.Set<User>().FirstOrDefaultAsync(user => user.RegistrationSessionId == sessionId);
+    }
+
     public bool ExistsByUsername(string username)
     {
         return Context.Set<User>().Any(user => user.Username.Equals(username));

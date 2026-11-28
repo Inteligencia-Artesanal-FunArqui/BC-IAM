@@ -39,6 +39,11 @@ namespace OsitoPolar.IAM.Service.Migrations
                         .HasColumnType("tinyint(1)")
                         .HasColumnName("password_must_change");
 
+                    b.Property<string>("RegistrationSessionId")
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)")
+                        .HasColumnName("registration_session_id");
+
                     b.Property<bool>("TwoFactorEnabled")
                         .HasColumnType("tinyint(1)")
                         .HasColumnName("two_factor_enabled");
@@ -62,6 +67,10 @@ namespace OsitoPolar.IAM.Service.Migrations
 
                     b.HasKey("Id")
                         .HasName("p_k_users");
+
+                    b.HasIndex("RegistrationSessionId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_users_registration_session");
 
                     b.ToTable("users");
                 });

@@ -8,6 +8,9 @@ namespace OsitoPolar.IAM.Service.Infrastructure.External.Http;
 /// </summary>
 public class ProfilesHttpFacade : IProfilesHttpFacade
 {
+    /// <summary>Returned by the Create*Profile calls when Profiles answers 409 (the profile exists already): a retry is a success.</summary>
+    public const int ProfileAlreadyExists = -1;
+
     private readonly HttpClient _httpClient;
     private readonly ILogger<ProfilesHttpFacade> _logger;
 
@@ -154,6 +157,12 @@ public class ProfilesHttpFacade : IProfilesHttpFacade
                 return result?.Id ?? 0;
             }
 
+            if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+            {
+                _logger.LogInformation("[IAM->Profiles] Owner profile for user {UserId} already exists", userId);
+                return ProfileAlreadyExists;
+            }
+
             _logger.LogWarning("[IAM->Profiles] Failed to create owner profile for user {UserId}: {StatusCode}",
                 userId, response.StatusCode);
             return 0;
@@ -175,6 +184,10 @@ public class ProfilesHttpFacade : IProfilesHttpFacade
             {
                 userId,
                 companyName,
+                // Profiles' provider resource names the contact person ContactFirstName/ContactLastName; without them
+                // model binding rejects the request (400) and the provider profile was never created.
+                contactFirstName = firstName,
+                contactLastName = lastName,
                 firstName,
                 lastName,
                 email,
@@ -201,6 +214,12 @@ public class ProfilesHttpFacade : IProfilesHttpFacade
                 var result = JsonSerializer.Deserialize<CreateProfileResponse>(responseContent,
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                 return result?.Id ?? 0;
+            }
+
+            if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+            {
+                _logger.LogInformation("[IAM->Profiles] Provider profile for user {UserId} already exists", userId);
+                return ProfileAlreadyExists;
             }
 
             _logger.LogWarning("[IAM->Profiles] Failed to create provider profile for user {UserId}: {StatusCode}",

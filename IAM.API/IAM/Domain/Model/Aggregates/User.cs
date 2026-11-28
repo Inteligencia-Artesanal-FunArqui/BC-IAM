@@ -28,6 +28,15 @@ public partial class User(string username, string passwordHash)
     public bool TwoFactorSetupPending { get; private set; }
     public bool PasswordMustChange { get; private set; }
 
+    /// <summary>Stripe checkout session that paid for this account (null for accounts not created by paid registration). Unique: one account per paid session.</summary>
+    [JsonIgnore] public string? RegistrationSessionId { get; private set; }
+
+    public User RegisteredBySession(string? sessionId)
+    {
+        RegistrationSessionId = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim();
+        return this;
+    }
+
     /**
      * <summary>
      *     Update the username

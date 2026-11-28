@@ -226,7 +226,8 @@ public class AuthenticationController(
         Summary = "Sign up",
         Description = "Starts the paid registration checkout. Requires planId, userType, successUrl and cancelUrl.",
         OperationId = "SignUp")]
-    public async Task<IActionResult> SignUp([FromBody] SignUpResource resource)
+    public async Task<IActionResult> SignUp([FromBody] SignUpResource resource,
+        [FromServices] OsitoPolar.IAM.Service.Infrastructure.Security.RedirectUrlPolicy? redirects = null)
     {
         if (resource.PlanId is null || string.IsNullOrWhiteSpace(resource.UserType)
             || string.IsNullOrWhiteSpace(resource.SuccessUrl) || string.IsNullOrWhiteSpace(resource.CancelUrl))
@@ -240,7 +241,7 @@ public class AuthenticationController(
         }
 
         return await CreateRegistrationCheckout(new CreateRegistrationCheckoutResource(
-            resource.PlanId.Value, resource.UserType, resource.SuccessUrl, resource.CancelUrl));
+            resource.PlanId.Value, resource.UserType, resource.SuccessUrl, resource.CancelUrl), redirects);
     }
 
     /**
@@ -258,10 +259,15 @@ public class AuthenticationController(
         OperationId = "CreateRegistrationCheckout")]
     [SwaggerResponse(StatusCodes.Status200OK, "Checkout session created successfully")]
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Invalid request")]
-    public async Task<IActionResult> CreateRegistrationCheckout([FromBody] CreateRegistrationCheckoutResource request)
+    public async Task<IActionResult> CreateRegistrationCheckout([FromBody] CreateRegistrationCheckoutResource request,
+        [FromServices] OsitoPolar.IAM.Service.Infrastructure.Security.RedirectUrlPolicy? redirects = null)
     {
         try
         {
+            // Success/cancel URLs must belong to Payments:AllowedRedirectOrigins (no open redirects through our Stripe account).
+            if (redirects != null && (!redirects.IsAllowed(request.SuccessUrl) || !redirects.IsAllowed(request.CancelUrl)))
+                return BadRequest(new { message = "Redirect URL is not allowed" });
+
             // Get plan details using Facade
             var planData = await subscriptionFacade.GetSubscriptionDataById(request.PlanId);
             if (!planData.HasValue)
@@ -340,110 +346,16 @@ public class AuthenticationController(
         Summary = "Complete registration after payment",
         Description = "Step 2: Completes user registration after successful Stripe payment. Validates payment and creates user account with profile.",
         OperationId = "CompleteRegistration")]
-    [SwaggerResponse(StatusCodes.Status200OK, "Registration completed successfully")]
+    [SwaggerResponse(StatusCodes.Status200OK, "Registration completed successfully (also when repeated with the same sessionId)")]
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Registration failed")]
-    public async Task<IActionResult> CompleteRegistration([FromBody] CompleteRegistrationResource request)
+    [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, "Account created but the profile could not be created yet; repeat with the same sessionId")]
+    public async Task<IActionResult> CompleteRegistration([FromBody] CompleteRegistrationResource request,
+        [FromServices] ICompleteRegistrationService completion)
     {
         try
         {
-            // Verify Stripe session
-            var sessionService = new Stripe.Checkout.SessionService();
-            var session = await sessionService.GetAsync(request.SessionId);
-
-            if (session == null)
-                return BadRequest(new { message = "Invalid session ID" });
-
-            if (session.PaymentStatus != "paid")
-                return BadRequest(new { message = "Payment not completed. Please complete payment first." });
-
-            if (session.Metadata["paymentType"] != "registration")
-                return BadRequest(new { message = "Invalid session type" });
-
-            // Check if session already used
-            var existingUser = await userRepository.FindByUsernameAsync(request.Username);
-            if (existingUser != null)
-                return BadRequest(new { message = "Username already exists" });
-
-            // Get plan and userType from session metadata
-            var planId = int.Parse(session.Metadata["planId"]);
-            var userType = session.Metadata["userType"];
-
-            // Get subscription plan to retrieve maxUnits/maxClients
-            var planInfo = await subscriptionFacade.GetSubscriptionDataById(planId);
-            if (!planInfo.HasValue)
-                return BadRequest(new { message = "Invalid plan ID from session" });
-
-            // Generate secure password
-            var generatedPassword = GenerateSecurePassword();
-
-            // Create user
-            var signUpCommand = new SignUpCommand(request.Username, generatedPassword);
-            await userCommandService.Handle(signUpCommand);
-
-            var user = await userRepository.FindByUsernameAsync(request.Username);
-            if (user == null)
-                return BadRequest(new { message = "Failed to create user" });
-
-            // Get subscription limits
-            var limits = await subscriptionFacade.GetSubscriptionLimits(planId);
-            var maxUnits = limits?.maxEquipment ?? 10;
-            var maxClients = limits?.maxClients ?? 50;
-
-            // Create profile based on userType using Facade
-            if (userType == "Owner")
-            {
-                await profilesFacade.CreateOwnerProfile(
-                    user.Id, request.FirstName, request.LastName, request.Email,
-                    request.Street, request.Number, request.City, request.PostalCode, request.Country,
-                    planId, maxUnits);
-            }
-            else
-            {
-                await profilesFacade.CreateProviderProfile(
-                    user.Id, request.CompanyName ?? "Company", request.FirstName, request.LastName, request.Email,
-                    request.Street, request.Number, request.City, request.PostalCode, request.Country,
-                    planId, maxClients, request.TaxId ?? "");
-            }
-
-            // Save all changes to database
-            await unitOfWork.CompleteAsync();
-
-            // Send welcome email with credentials using Facade
-            try
-            {
-                var loginUrl = $"{Request.Scheme}://{Request.Host}/sign-in";
-                var emailSubject = "Welcome to OsitoPolar - Your Credentials";
-                var emailBody = $@"
-                    <h2>Welcome to OsitoPolar!</h2>
-                    <p>Hello {request.FirstName} {request.LastName},</p>
-                    <p>Your account has been created successfully. Here are your credentials:</p>
-                    <ul>
-                        <li><strong>Email:</strong> {request.Email}</li>
-                        <li><strong>Temporary Password:</strong> {generatedPassword}</li>
-                    </ul>
-                    <p>Please login at: <a href='{loginUrl}'>{loginUrl}</a></p>
-                    <p>For security reasons, please change your password after your first login.</p>
-                    <p>Best regards,<br/>OsitoPolar Team</p>
-                ";
-
-                await notificationFacade.SendEmailNotification(request.Email, $"{request.FirstName} {request.LastName}", emailSubject, emailBody);
-            }
-            catch (Exception emailEx)
-            {
-                // Log email error but don't fail the registration
-                Console.WriteLine($"Warning: Failed to send welcome email: {emailEx.Message}");
-            }
-
-            return Ok(new
-            {
-                success = true,
-                message = "Registration completed successfully",
-                userId = user.Id,
-                username = request.Username,
-                generatedPassword,
-                userType,
-                email = request.Email
-            });
+            var result = await completion.CompleteAsync(request, HttpContext.RequestAborted);
+            return StatusCode(result.StatusCode, result.Body);
         }
         catch (Exception ex)
         {

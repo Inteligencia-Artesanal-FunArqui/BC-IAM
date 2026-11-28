@@ -99,7 +99,7 @@ public class UserCommandService(
 
             var hashedPassword = hashingService.HashPassword(command.Password);
         
-            var user = new User(command.Username, hashedPassword);
+            var user = new User(command.Username, hashedPassword).RegisteredBySession(command.RegistrationSessionId);
     
             await userRepository.AddAsync(user);
 
@@ -114,7 +114,7 @@ public class UserCommandService(
                     UserId = user.Id,
                     Username = user.Username,
                     Email = user.Username, // Assuming username is email
-                    Role = "Owner", // Default role, adjust as needed
+                    Role = string.IsNullOrWhiteSpace(command.Role) ? "Owner" : command.Role,
                     RegisteredAt = DateTime.UtcNow
                 };
 

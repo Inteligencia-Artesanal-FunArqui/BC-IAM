@@ -13,5 +13,7 @@ public static class ModelBuilderExtensions
         builder.Entity<User>().Property(u => u.Id).IsRequired().ValueGeneratedOnAdd();
         builder.Entity<User>().Property(u => u.Username).IsRequired();
         builder.Entity<User>().Property(u => u.PasswordHash).IsRequired();
+        builder.Entity<User>().Property(u => u.RegistrationSessionId).HasMaxLength(255);
+        builder.Entity<User>().HasIndex(u => u.RegistrationSessionId).IsUnique().HasDatabaseName("ux_users_registration_session");
     }
 }

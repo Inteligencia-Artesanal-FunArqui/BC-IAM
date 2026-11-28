@@ -30,4 +30,7 @@ public interface IUserRepository : IBaseRepository<User>
      * <returns>True if the user exists, false otherwise</returns>
      */
     bool ExistsByUsername(string username);
+
+    /// <summary>The account created by a paid registration session, if any (used to make complete-registration idempotent).</summary>
+    Task<User?> FindByRegistrationSessionAsync(string sessionId) => Task.FromResult<User?>(null);
 }

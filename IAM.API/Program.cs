@@ -204,6 +204,12 @@ builder.Services.AddSingleton(sp => new TwoFactorGuard(
     builder.Configuration["TokenSettings:Secret"]!));
 builder.Services.AddScoped<IPaymentProvider, StripePaymentProvider>();
 builder.Services.AddScoped<IRegistrationService, RegistrationService>();
+builder.Services.AddSingleton(new OsitoPolar.IAM.Service.Infrastructure.Security.RedirectUrlPolicy(new[]
+{
+    builder.Configuration["Payments:AllowedRedirectOrigins"] ?? "http://localhost:5173"
+}));
+builder.Services.AddScoped<IRegistrationSessionVerifier, StripeRegistrationSessionVerifier>();
+builder.Services.AddScoped<ICompleteRegistrationService, CompleteRegistrationService>();
 
 // ⚠️ IMPORTANT: Facades for communication with other microservices
 // These facades will make HTTP calls to other services
@@ -278,7 +284,13 @@ using (var scope = app.Services.CreateScope())
     try
     {
         if (builder.Configuration.GetValue<bool>("Database:UseMigrations")) context.Database.Migrate(); // baseline first, see SCHEMA-CHANGES.md
-        else context.Database.EnsureCreated();
+        else
+        {
+            context.Database.EnsureCreated();
+            // Databases created by an older model never get new tables/columns from EnsureCreated: add them (additive, idempotent, never throws).
+            if (builder.Configuration.GetValue("Database:AutoUpgrade", true))
+                OsitoPolar.Shared.Schema.SchemaUpgrader.UpgradeAsync(context, scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SchemaUpgrader")).GetAwaiter().GetResult();
+        }
         Console.WriteLine("✅ Database connection successful and schema ensured");
     }
     catch (Exception ex)
