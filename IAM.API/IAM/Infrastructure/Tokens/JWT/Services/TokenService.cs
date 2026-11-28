@@ -28,17 +28,22 @@ public class TokenService(IOptions<TokenSettings> tokenSettings) : ITokenService
      * <param name="user">The user for token generation</param>
      * <returns>The generated Token</returns>
      */
-    public string GenerateToken(User user)
+    public string GenerateToken(User user, string? role = null)
     {
         var secret = _tokenSettings.Secret;
         var key = Encoding.ASCII.GetBytes(secret);
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.Sid, user.Id.ToString()),
+            new(ClaimTypes.Name, user.Username)
+        };
+        if (!string.IsNullOrWhiteSpace(role))
+            claims.Add(new Claim(ClaimTypes.Role, role));
         var tokenDescriptor = new SecurityTokenDescriptor
         {
-            Subject = new ClaimsIdentity(new[]
-            {
-                new Claim(ClaimTypes.Sid, user.Id.ToString()),
-                new Claim(ClaimTypes.Name, user.Username)
-            }),
+            Subject = new ClaimsIdentity(claims),
+            Issuer = _tokenSettings.Issuer,
+            Audience = _tokenSettings.Audience,
             Expires = DateTime.UtcNow.AddDays(7),
             SigningCredentials =
                 new SigningCredentials(new SymmetricSecurityKey(key), 
@@ -50,41 +55,57 @@ public class TokenService(IOptions<TokenSettings> tokenSettings) : ITokenService
         return token;
     }
 
-    /**
-     * <summary>
-     *     VerifyPassword token
-     * </summary>
-     * <param name="token">The token to validate</param>
-     * <returns>The user id if the token is valid, null otherwise</returns>
-     */
     public async Task<int?> ValidateToken(string token)
     {
-        // If token is null or empty
+        return (await ValidateTokenPrincipal(token))?.UserId;
+    }
+
+    /**
+     * <summary>
+     *     Validate a token and return the caller identity
+     * </summary>
+     * <param name="token">The token to validate</param>
+     * <returns>User id and role if valid, null otherwise</returns>
+     */
+    public async Task<TokenPrincipal?> ValidateTokenPrincipal(string token)
+    {
         if (string.IsNullOrEmpty(token))
-            // Return null 
             return null;
-        // Otherwise, perform validation
+
         var tokenHandler = new JsonWebTokenHandler();
         var key = Encoding.ASCII.GetBytes(_tokenSettings.Secret);
         try
         {
-            var tokenValidationResult = await tokenHandler.ValidateTokenAsync(token, new TokenValidationParameters
+            var result = await tokenHandler.ValidateTokenAsync(token, new TokenValidationParameters
             {
                 ValidateIssuerSigningKey = true,
                 IssuerSigningKey = new SymmetricSecurityKey(key),
                 ValidateIssuer = false,
                 ValidateAudience = false,
-                // Expiration without delay
                 ClockSkew = TimeSpan.Zero
             });
 
-            var jwtToken = (JsonWebToken)tokenValidationResult.SecurityToken;
-            var userId = int.Parse(jwtToken.Claims.First(claim => claim.Type == ClaimTypes.Sid).Value);
-            return userId;
+            if (!result.IsValid || result.SecurityToken is not JsonWebToken jwt)
+                return null;
+
+            var hasIssuer = !string.IsNullOrEmpty(jwt.Issuer);
+            var audiences = jwt.Audiences.ToList();
+            if (_tokenSettings.RequireIssuer && (!hasIssuer || audiences.Count == 0))
+                return null;
+            if (hasIssuer && jwt.Issuer != _tokenSettings.Issuer)
+                return null;
+            if (audiences.Count > 0 && !audiences.Contains(_tokenSettings.Audience))
+                return null;
+
+            if (!int.TryParse(jwt.Claims.FirstOrDefault(c => c.Type == ClaimTypes.Sid)?.Value, out var userId))
+                return null;
+
+            var role = jwt.Claims.FirstOrDefault(c => c.Type == ClaimTypes.Role)?.Value ?? string.Empty;
+            return new TokenPrincipal(userId, role.ToLowerInvariant());
         }
         catch (Exception e)
         {
-            Console.WriteLine(e);
+            Console.WriteLine($"[TokenService] Token validation failed: {e.GetType().Name}");
             return null;
         }
     }

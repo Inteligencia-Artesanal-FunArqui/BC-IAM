@@ -2,6 +2,7 @@ using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using OsitoPolar.IAM.Service.Domain.Model.Queries;
 using OsitoPolar.IAM.Service.Domain.Services;
+using OsitoPolar.IAM.Service.Infrastructure.Pipeline.Middleware;
 using OsitoPolar.IAM.Service.Infrastructure.Pipeline.Middleware.Attributes;
 using OsitoPolar.IAM.Service.Interfaces.REST.Resources;
 using OsitoPolar.IAM.Service.Interfaces.REST.Transform;
@@ -30,6 +31,8 @@ public class UsersController(
     IEquipmentHttpFacade equipmentFacade,
     IServiceRequestsHttpFacade serviceRequestFacade) : ControllerBase
 {
+    private bool IsPrivileged() => HttpContext.GetCallerRole() is "admin" or "service";
+
     /**
      * <summary>
      *     Get user by id endpoint. It allows to get a user by id with full profile information
@@ -46,6 +49,11 @@ public class UsersController(
     [SwaggerResponse(StatusCodes.Status404NotFound, "The user was not found")]
     public async Task<IActionResult> GetUserById(int id)
     {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return CallerExtensions.Unauthorized();
+        if (caller.Id != id && !IsPrivileged())
+            return CallerExtensions.Forbidden("Only the user themselves or an admin can read this user.");
+
         // Get user from IAM
         var getUserByIdQuery = new GetUserByIdQuery(id);
         var user = await userQueryService.Handle(getUserByIdQuery);
@@ -165,6 +173,10 @@ public class UsersController(
     [SwaggerResponse(StatusCodes.Status200OK, "The users were found", typeof(IEnumerable<UserResource>))]
     public async Task<IActionResult> GetAllUsers()
     {
+        if (HttpContext.GetCaller() == null) return CallerExtensions.Unauthorized();
+        if (!IsPrivileged())
+            return CallerExtensions.Forbidden("Only an admin can list users.");
+
         var getAllUsersQuery = new GetAllUsersQuery();
         var users = await userQueryService.Handle(getAllUsersQuery);
 

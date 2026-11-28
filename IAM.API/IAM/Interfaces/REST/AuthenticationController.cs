@@ -6,6 +6,7 @@ using OsitoPolar.IAM.Service.Application.Internal.OutboundServices;
 using OsitoPolar.IAM.Service.Domain.Model.Commands;
 using OsitoPolar.IAM.Service.Domain.Repositories;
 using OsitoPolar.IAM.Service.Domain.Services;
+using OsitoPolar.IAM.Service.Infrastructure.Pipeline.Middleware;
 using OsitoPolar.IAM.Service.Infrastructure.Pipeline.Middleware.Attributes;
 using OsitoPolar.IAM.Service.Interfaces.REST.Resources;
 using OsitoPolar.IAM.Service.Interfaces.REST.Transform;
@@ -28,8 +29,22 @@ public class AuthenticationController(
     IProfilesHttpFacade profilesFacade,
     ISubscriptionsHttpFacade subscriptionFacade,
     IUnitOfWork unitOfWork,
-    INotificationsHttpFacade notificationFacade) : ControllerBase
+    INotificationsHttpFacade notificationFacade,
+    ILogger<AuthenticationController> logger,
+    TwoFactorGuard twoFactorGuard,
+    IWorkOrdersHttpFacade? workOrdersFacade = null) : ControllerBase
 {
+    // 2FA management acts only on the authenticated caller. Returns an error result or null when OK.
+    private IActionResult? EnsureCallerIs(string? username)
+    {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return CallerExtensions.Unauthorized();
+        if (!string.IsNullOrWhiteSpace(username) &&
+            !string.Equals(username, caller.Username, StringComparison.OrdinalIgnoreCase))
+            return CallerExtensions.Forbidden("Two-factor settings can only be changed for the authenticated user.");
+        return null;
+    }
+
     private static string GenerateSecurePassword()
     {
         const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*";
@@ -110,6 +125,7 @@ public class AuthenticationController(
                     {
                         requiresTwoFactorSetup = true,
                         username = userFor2FA.Username,
+                        challengeToken = twoFactorGuard.IssueChallenge(userFor2FA.Username),
                         qrCodeDataUrl = qrCodeDataUrl,
                         manualEntryKey = manualEntryKey,
                         message = "First login detected. Please scan the QR code with Google Authenticator and enter the 6-digit code."
@@ -123,6 +139,7 @@ public class AuthenticationController(
                     {
                         requires2FA = true,
                         username = userFor2FA.Username,
+                        challengeToken = twoFactorGuard.IssueChallenge(userFor2FA.Username),
                         message = "Please enter your 6-digit code from Google Authenticator."
                     });
                 }
@@ -167,6 +184,22 @@ public class AuthenticationController(
                 });
             }
 
+            // Check if the user is a technician linked in WorkOrders
+            var technician = workOrdersFacade == null ? null : await workOrdersFacade.GetTechnicianByUserId(user.Id);
+            if (technician.HasValue)
+            {
+                return Ok(new
+                {
+                    id = user.Id,
+                    username = user.Username,
+                    token,
+                    userType = "Technician",
+                    profileId = technician.Value.technicianId,
+                    technicianId = technician.Value.technicianId,
+                    companyId = technician.Value.companyId
+                });
+            }
+
             // User has no profile yet - return basic authentication
             var resource =
                 AuthenticatedUserResourceFromEntityAssembler.ToResourceFromEntity(user, token);
@@ -174,12 +207,41 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "An error occurred while signing in");
             return Unauthorized(new
             {
-                message = "An error occurred while signing in",
-                error = ex.Message
+                message = "An error occurred while signing in"
             });
         }
+    }
+
+    /// <summary>
+    /// Frontend alias for registration. Registration is paid: with planId/userType/successUrl/cancelUrl it starts the
+    /// Stripe checkout exactly like create-registration-checkout (returns checkoutUrl); the account is created by
+    /// complete-registration after payment. Without a plan it answers 400 explaining what to send.
+    /// </summary>
+    [HttpPost("sign-up")]
+    [AllowAnonymous]
+    [SwaggerOperation(
+        Summary = "Sign up",
+        Description = "Starts the paid registration checkout. Requires planId, userType, successUrl and cancelUrl.",
+        OperationId = "SignUp")]
+    public async Task<IActionResult> SignUp([FromBody] SignUpResource resource,
+        [FromServices] OsitoPolar.IAM.Service.Infrastructure.Security.RedirectUrlPolicy? redirects = null)
+    {
+        if (resource.PlanId is null || string.IsNullOrWhiteSpace(resource.UserType)
+            || string.IsNullOrWhiteSpace(resource.SuccessUrl) || string.IsNullOrWhiteSpace(resource.CancelUrl))
+        {
+            return new ObjectResult(new ProblemDetails
+            {
+                Status = 400,
+                Title = "Validation failed",
+                Detail = "Registration is paid: send planId, userType (Owner|Provider), successUrl and cancelUrl to start the checkout."
+            }) { StatusCode = 400 };
+        }
+
+        return await CreateRegistrationCheckout(new CreateRegistrationCheckoutResource(
+            resource.PlanId.Value, resource.UserType, resource.SuccessUrl, resource.CancelUrl), redirects);
     }
 
     /**
@@ -197,10 +259,15 @@ public class AuthenticationController(
         OperationId = "CreateRegistrationCheckout")]
     [SwaggerResponse(StatusCodes.Status200OK, "Checkout session created successfully")]
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Invalid request")]
-    public async Task<IActionResult> CreateRegistrationCheckout([FromBody] CreateRegistrationCheckoutResource request)
+    public async Task<IActionResult> CreateRegistrationCheckout([FromBody] CreateRegistrationCheckoutResource request,
+        [FromServices] OsitoPolar.IAM.Service.Infrastructure.Security.RedirectUrlPolicy? redirects = null)
     {
         try
         {
+            // Success/cancel URLs must belong to Payments:AllowedRedirectOrigins (no open redirects through our Stripe account).
+            if (redirects != null && (!redirects.IsAllowed(request.SuccessUrl) || !redirects.IsAllowed(request.CancelUrl)))
+                return BadRequest(new { message = "Redirect URL is not allowed" });
+
             // Get plan details using Facade
             var planData = await subscriptionFacade.GetSubscriptionDataById(request.PlanId);
             if (!planData.HasValue)
@@ -261,7 +328,8 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
-            return BadRequest(new { message = "Failed to create checkout session", error = ex.Message });
+            logger.LogError(ex, "Failed to create registration checkout session");
+            return BadRequest(new { message = "Failed to create checkout session" });
         }
     }
 
@@ -278,114 +346,21 @@ public class AuthenticationController(
         Summary = "Complete registration after payment",
         Description = "Step 2: Completes user registration after successful Stripe payment. Validates payment and creates user account with profile.",
         OperationId = "CompleteRegistration")]
-    [SwaggerResponse(StatusCodes.Status200OK, "Registration completed successfully")]
+    [SwaggerResponse(StatusCodes.Status200OK, "Registration completed successfully (also when repeated with the same sessionId)")]
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Registration failed")]
-    public async Task<IActionResult> CompleteRegistration([FromBody] CompleteRegistrationResource request)
+    [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, "Account created but the profile could not be created yet; repeat with the same sessionId")]
+    public async Task<IActionResult> CompleteRegistration([FromBody] CompleteRegistrationResource request,
+        [FromServices] ICompleteRegistrationService completion)
     {
         try
         {
-            // Verify Stripe session
-            var sessionService = new Stripe.Checkout.SessionService();
-            var session = await sessionService.GetAsync(request.SessionId);
-
-            if (session == null)
-                return BadRequest(new { message = "Invalid session ID" });
-
-            if (session.PaymentStatus != "paid")
-                return BadRequest(new { message = "Payment not completed. Please complete payment first." });
-
-            if (session.Metadata["paymentType"] != "registration")
-                return BadRequest(new { message = "Invalid session type" });
-
-            // Check if session already used
-            var existingUser = await userRepository.FindByUsernameAsync(request.Username);
-            if (existingUser != null)
-                return BadRequest(new { message = "Username already exists" });
-
-            // Get plan and userType from session metadata
-            var planId = int.Parse(session.Metadata["planId"]);
-            var userType = session.Metadata["userType"];
-
-            // Get subscription plan to retrieve maxUnits/maxClients
-            var planInfo = await subscriptionFacade.GetSubscriptionDataById(planId);
-            if (!planInfo.HasValue)
-                return BadRequest(new { message = "Invalid plan ID from session" });
-
-            // Generate secure password
-            var generatedPassword = GenerateSecurePassword();
-
-            // Create user
-            var signUpCommand = new SignUpCommand(request.Username, generatedPassword);
-            await userCommandService.Handle(signUpCommand);
-
-            var user = await userRepository.FindByUsernameAsync(request.Username);
-            if (user == null)
-                return BadRequest(new { message = "Failed to create user" });
-
-            // Get subscription limits
-            var limits = await subscriptionFacade.GetSubscriptionLimits(planId);
-            var maxUnits = limits?.maxEquipment ?? 10;
-            var maxClients = limits?.maxClients ?? 50;
-
-            // Create profile based on userType using Facade
-            if (userType == "Owner")
-            {
-                await profilesFacade.CreateOwnerProfile(
-                    user.Id, request.FirstName, request.LastName, request.Email,
-                    request.Street, request.Number, request.City, request.PostalCode, request.Country,
-                    planId, maxUnits);
-            }
-            else
-            {
-                await profilesFacade.CreateProviderProfile(
-                    user.Id, request.CompanyName ?? "Company", request.FirstName, request.LastName, request.Email,
-                    request.Street, request.Number, request.City, request.PostalCode, request.Country,
-                    planId, maxClients, request.TaxId ?? "");
-            }
-
-            // Save all changes to database
-            await unitOfWork.CompleteAsync();
-
-            // Send welcome email with credentials using Facade
-            try
-            {
-                var loginUrl = $"{Request.Scheme}://{Request.Host}/sign-in";
-                var emailSubject = "Welcome to OsitoPolar - Your Credentials";
-                var emailBody = $@"
-                    <h2>Welcome to OsitoPolar!</h2>
-                    <p>Hello {request.FirstName} {request.LastName},</p>
-                    <p>Your account has been created successfully. Here are your credentials:</p>
-                    <ul>
-                        <li><strong>Email:</strong> {request.Email}</li>
-                        <li><strong>Temporary Password:</strong> {generatedPassword}</li>
-                    </ul>
-                    <p>Please login at: <a href='{loginUrl}'>{loginUrl}</a></p>
-                    <p>For security reasons, please change your password after your first login.</p>
-                    <p>Best regards,<br/>OsitoPolar Team</p>
-                ";
-
-                await notificationFacade.SendEmailNotification(request.Email, $"{request.FirstName} {request.LastName}", emailSubject, emailBody);
-            }
-            catch (Exception emailEx)
-            {
-                // Log email error but don't fail the registration
-                Console.WriteLine($"Warning: Failed to send welcome email: {emailEx.Message}");
-            }
-
-            return Ok(new
-            {
-                success = true,
-                message = "Registration completed successfully",
-                userId = user.Id,
-                username = request.Username,
-                generatedPassword,
-                userType,
-                email = request.Email
-            });
+            var result = await completion.CompleteAsync(request, HttpContext.RequestAborted);
+            return StatusCode(result.StatusCode, result.Body);
         }
         catch (Exception ex)
         {
-            return BadRequest(new { message = "Registration failed", error = ex.Message });
+            logger.LogError(ex, "Complete registration failed");
+            return BadRequest(new { message = "Registration failed" });
         }
     }
 
@@ -419,10 +394,11 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Registration with payment failed");
             return BadRequest(new RegisterWithPaymentResponse
             {
                 Success = false,
-                ErrorMessage = $"Registration failed: {ex.Message}"
+                ErrorMessage = "Registration failed"
             });
         }
     }
@@ -443,10 +419,26 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "The 2FA code was verified and user is authenticated", typeof(AuthenticatedUserResource))]
     public async Task<IActionResult> VerifyTwoFactor([FromBody] VerifyTwoFactorResource resource)
     {
+        var attemptUser = resource.Username ?? string.Empty;
+        if (twoFactorGuard.IsBlocked(attemptUser))
+        {
+            Response.Headers["Retry-After"] = twoFactorGuard.RetryAfterSeconds.ToString();
+            return StatusCode(StatusCodes.Status429TooManyRequests, new ProblemDetails
+            {
+                Status = 429, Title = "Too Many Requests",
+                Detail = "Too many failed verification attempts. Try again later."
+            });
+        }
+
+        // Optional hardening: the code step needs the token proving the password step was passed.
+        if (twoFactorGuard.RequireChallenge && !twoFactorGuard.ValidateChallenge(resource.ChallengeToken, attemptUser))
+            return CallerExtensions.Unauthorized();
+
         try
         {
             var command = new VerifyTwoFactorCommand(resource.Username, resource.Code);
             var authenticatedUser = await userCommandService.Handle(command);
+            twoFactorGuard.Reset(attemptUser);
 
             var user = authenticatedUser.user;
             var token = authenticatedUser.token;
@@ -486,16 +478,33 @@ public class AuthenticationController(
                 });
             }
 
+            // Check if the user is a technician linked in WorkOrders
+            var technician = workOrdersFacade == null ? null : await workOrdersFacade.GetTechnicianByUserId(user.Id);
+            if (technician.HasValue)
+            {
+                return Ok(new
+                {
+                    id = user.Id,
+                    username = user.Username,
+                    token,
+                    userType = "Technician",
+                    profileId = technician.Value.technicianId,
+                    technicianId = technician.Value.technicianId,
+                    companyId = technician.Value.companyId
+                });
+            }
+
             // User has no profile yet - return basic authentication
             var response = AuthenticatedUserResourceFromEntityAssembler.ToResourceFromEntity(user, token);
             return Ok(response);
         }
         catch (Exception ex)
         {
+            twoFactorGuard.RecordFailure(attemptUser);
+            logger.LogError(ex, "Failed to verify 2FA code");
             return BadRequest(new
             {
-                message = "Failed to verify 2FA code",
-                error = ex.Message
+                message = "Failed to verify 2FA code"
             });
         }
     }
@@ -508,7 +517,6 @@ public class AuthenticationController(
      * <returns>QR code and manual entry key for setting up 2FA</returns>
      */
     [HttpPost("initiate-2fa")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Initiate 2FA setup",
         Description = "Generate QR code and manual entry key to set up or reset two-factor authentication",
@@ -516,15 +524,29 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "2FA setup information generated successfully")]
     public async Task<IActionResult> InitiateTwoFactor([FromBody] UsernameRequest request)
     {
+        var denied = EnsureCallerIs(request.Username);
+        if (denied != null) return denied;
         try
         {
-            var user = await userRepository.FindByUsernameAsync(request.Username);
+            var user = await userRepository.FindByUsernameAsync(HttpContext.GetCaller()!.Username);
             if (user == null)
             {
                 return NotFound(new { message = "User not found" });
             }
 
+            // The secret shown in the QR must be the one enable-2fa / verify-2fa check, so it is stored.
+            // Not while 2FA is on: that would silently replace a working authenticator.
+            if (user.TwoFactorEnabled)
+                return Conflict(new ProblemDetails
+                {
+                    Status = 409, Title = "Conflict",
+                    Detail = "Two-factor authentication is already enabled. Disable it first to set it up again."
+                });
+
             var twoFactorSetup = twoFactorService.GenerateTwoFactorSecret(user.Username);
+            user.SetTwoFactorSecret(twoFactorSetup.Secret);
+            userRepository.Update(user);
+            await unitOfWork.CompleteAsync();
 
             return Ok(new
             {
@@ -535,10 +557,10 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to initiate 2FA setup");
             return BadRequest(new
             {
-                message = "Failed to initiate 2FA setup",
-                error = ex.Message
+                message = "Failed to initiate 2FA setup"
             });
         }
     }
@@ -551,7 +573,6 @@ public class AuthenticationController(
      * <returns>Success message</returns>
      */
     [HttpPost("enable-2fa")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Enable 2FA",
         Description = "Re-enable two-factor authentication from user settings. Requires verifying a code to ensure user still has access to their authenticator.",
@@ -559,19 +580,21 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "2FA was enabled successfully")]
     public async Task<IActionResult> EnableTwoFactor([FromBody] VerifyTwoFactorResource resource)
     {
+        var denied = EnsureCallerIs(resource.Username);
+        if (denied != null) return denied;
         try
         {
-            var command = new EnableTwoFactorCommand(resource.Username, resource.Code);
+            var command = new EnableTwoFactorCommand(HttpContext.GetCaller()!.Username, resource.Code);
             await userCommandService.Handle(command);
 
             return Ok(new { message = "Two-factor authentication enabled successfully" });
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to enable 2FA");
             return BadRequest(new
             {
-                message = "Failed to enable 2FA",
-                error = ex.Message
+                message = "Failed to enable 2FA"
             });
         }
     }
@@ -584,7 +607,6 @@ public class AuthenticationController(
      * <returns>Success message</returns>
      */
     [HttpPost("disable-2fa")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Disable 2FA",
         Description = "Disable two-factor authentication from user settings. The secret is kept so user can re-enable easily.",
@@ -592,19 +614,41 @@ public class AuthenticationController(
     [SwaggerResponse(StatusCodes.Status200OK, "2FA was disabled successfully")]
     public async Task<IActionResult> DisableTwoFactor([FromBody] UsernameRequest request)
     {
+        var denied = EnsureCallerIs(request.Username);
+        if (denied != null) return denied;
+        var caller = HttpContext.GetCaller()!;
         try
         {
-            var command = new DisableTwoFactorCommand(request.Username);
+            // A stolen session must not be able to switch 2FA off: the current TOTP code is required.
+            if (caller.TwoFactorEnabled)
+            {
+                if (twoFactorGuard.IsBlocked(caller.Username))
+                {
+                    Response.Headers["Retry-After"] = twoFactorGuard.RetryAfterSeconds.ToString();
+                    return StatusCode(StatusCodes.Status429TooManyRequests, new ProblemDetails
+                    { Status = 429, Title = "Too Many Requests", Detail = "Too many failed verification attempts. Try again later." });
+                }
+                if (string.IsNullOrWhiteSpace(request.Code))
+                    return BadRequest(new ProblemDetails { Status = 400, Title = "Bad Request", Detail = "A 2FA code is required to disable two-factor authentication." });
+                if (string.IsNullOrEmpty(caller.TwoFactorSecret) || !twoFactorService.ValidateTwoFactorCode(caller.TwoFactorSecret, request.Code))
+                {
+                    twoFactorGuard.RecordFailure(caller.Username);
+                    return CallerExtensions.Unauthorized();
+                }
+                twoFactorGuard.Reset(caller.Username);
+            }
+
+            var command = new DisableTwoFactorCommand(caller.Username);
             await userCommandService.Handle(command);
 
             return Ok(new { message = "Two-factor authentication disabled successfully" });
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to disable 2FA");
             return BadRequest(new
             {
-                message = "Failed to disable 2FA",
-                error = ex.Message
+                message = "Failed to disable 2FA"
             });
         }
     }
@@ -617,17 +661,18 @@ public class AuthenticationController(
      * <returns>2FA status information</returns>
      */
     [HttpGet("2fa-status")]
-    [AllowAnonymous]
     [SwaggerOperation(
         Summary = "Get 2FA status",
         Description = "Get the two-factor authentication status for a user",
         OperationId = "GetTwoFactorStatus")]
     [SwaggerResponse(StatusCodes.Status200OK, "2FA status retrieved successfully", typeof(TwoFactorStatusResource))]
-    public async Task<IActionResult> GetTwoFactorStatus([FromQuery] string username)
+    public async Task<IActionResult> GetTwoFactorStatus([FromQuery] string? username = null)
     {
+        var denied = EnsureCallerIs(username);
+        if (denied != null) return denied;
         try
         {
-            var user = await userRepository.FindByUsernameAsync(username);
+            var user = await userRepository.FindByUsernameAsync(HttpContext.GetCaller()!.Username);
             if (user == null)
             {
                 return NotFound(new { message = "User not found" });
@@ -643,10 +688,10 @@ public class AuthenticationController(
         }
         catch (Exception ex)
         {
+            logger.LogError(ex, "Failed to get 2FA status");
             return BadRequest(new
             {
-                message = "Failed to get 2FA status",
-                error = ex.Message
+                message = "Failed to get 2FA status"
             });
         }
     }

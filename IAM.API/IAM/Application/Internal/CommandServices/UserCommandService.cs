@@ -25,7 +25,8 @@ public class UserCommandService(
     IUnitOfWork unitOfWork,
     ITwoFactorService twoFactorService,
     INotificationsHttpFacade notificationsHttpFacade,
-    IPublishEndpoint publishEndpoint)
+    IPublishEndpoint publishEndpoint,
+    IUserRoleResolver roleResolver)
     : IUserCommandService
 {
     /**
@@ -45,33 +46,30 @@ public class UserCommandService(
         // Check if this is first login (no 2FA secret configured yet)
         if (string.IsNullOrEmpty(user.TwoFactorSecret))
         {
-            Console.WriteLine($"[SignIn] First login detected for {user.Username} - generating 2FA secret");
 
             // Generate 2FA secret and QR code for first-time setup
             var twoFactorSetup = twoFactorService.GenerateTwoFactorSecret(user.Username);
 
             // Save the secret to the user (but don't enable 2FA yet)
-            user.SetTwoFactorSecret(twoFactorSetup.Secret);
+            user.BeginTwoFactorSetup(twoFactorSetup.Secret);
             userRepository.Update(user);
             await unitOfWork.CompleteAsync();
 
-            Console.WriteLine($"[SignIn] 2FA secret generated and saved for {user.Username}");
 
             // Return user with empty token (frontend will show QR code setup)
             return (user, string.Empty);
         }
 
+        // Setup started but never confirmed: no token until a valid code is verified (setup is not skippable).
         // If 2FA is enabled, don't generate token yet (user must verify code)
-        if (user.TwoFactorEnabled)
+        if (user.TwoFactorEnabled || user.TwoFactorSetupPending)
         {
-            Console.WriteLine($"[SignIn] 2FA is enabled for {user.Username} - waiting for verification code");
             // Return user with empty token (frontend will prompt for 2FA code)
             return (user, string.Empty);
         }
 
         // 2FA is configured but disabled - allow login
-        Console.WriteLine($"[SignIn] 2FA is disabled for {user.Username} - generating token");
-        var token = tokenService.GenerateToken(user);
+        var token = tokenService.GenerateToken(user, await roleResolver.ResolveRoleAsync(user));
         return (user, token);
     }
 
@@ -86,8 +84,6 @@ public class UserCommandService(
     {
         try
         {
-            Console.WriteLine($"[SignUp] Attempting to create user: {command.Username}");
-            Console.WriteLine($"[SignUp] Password length: {command.Password?.Length ?? 0}");
         
             if (string.IsNullOrWhiteSpace(command.Username) || string.IsNullOrWhiteSpace(command.Password))
             {
@@ -95,26 +91,20 @@ public class UserCommandService(
                 throw new ArgumentException("Username and password cannot be empty");
             }
             
-            Console.WriteLine("[SignUp] Checking if username exists...");
             if (userRepository.ExistsByUsername(command.Username))
             {
                 Console.WriteLine($"[SignUp] ERROR: Username {command.Username} already exists");
                 throw new Exception($"Username {command.Username} is already taken");
             }
 
-            Console.WriteLine("[SignUp] Hashing password...");
             var hashedPassword = hashingService.HashPassword(command.Password);
         
-            Console.WriteLine("[SignUp] Creating user object...");
-            var user = new User(command.Username, hashedPassword);
+            var user = new User(command.Username, hashedPassword).RegisteredBySession(command.RegistrationSessionId);
     
-            Console.WriteLine("[SignUp] Adding user to repository...");
             await userRepository.AddAsync(user);
 
-            Console.WriteLine("[SignUp] Completing transaction...");
             await unitOfWork.CompleteAsync();
 
-            Console.WriteLine($"[SignUp] SUCCESS: User {command.Username} created successfully");
 
             // Publish UserRegisteredEvent to RabbitMQ
             try
@@ -124,12 +114,11 @@ public class UserCommandService(
                     UserId = user.Id,
                     Username = user.Username,
                     Email = user.Username, // Assuming username is email
-                    Role = "Owner", // Default role, adjust as needed
+                    Role = string.IsNullOrWhiteSpace(command.Role) ? "Owner" : command.Role,
                     RegisteredAt = DateTime.UtcNow
                 };
 
                 await publishEndpoint.Publish(userRegisteredEvent);
-                Console.WriteLine($"[SignUp] Published UserRegisteredEvent for userId={user.Id}");
             }
             catch (Exception ex)
             {
@@ -140,8 +129,7 @@ public class UserCommandService(
         catch (Exception e)
         {
             Console.WriteLine($"[SignUp] EXCEPTION: {e.GetType().Name}: {e.Message}");
-            Console.WriteLine($"[SignUp] Stack Trace: {e.StackTrace}");
-            throw new Exception($"An error occurred while creating user: {e.Message}");
+            throw new Exception("An error occurred while creating user.", e);
         }
     }
 
@@ -154,7 +142,6 @@ public class UserCommandService(
      */
     public async Task<(User user, string token)> Handle(VerifyTwoFactorCommand command)
     {
-        Console.WriteLine($"[VerifyTwoFactor] Verifying 2FA code for {command.Username}");
 
         var user = await userRepository.FindByUsernameAsync(command.Username);
         if (user == null)
@@ -168,12 +155,10 @@ public class UserCommandService(
             throw new Exception("Invalid 2FA code");
         }
 
-        Console.WriteLine($"[VerifyTwoFactor] Valid 2FA code for {command.Username}");
 
         // If 2FA is not enabled yet, this is first-time setup - enable it
         if (!user.TwoFactorEnabled)
         {
-            Console.WriteLine($"[VerifyTwoFactor] First-time setup - enabling 2FA for {command.Username}");
             user.EnableTwoFactor();
             userRepository.Update(user);
             await unitOfWork.CompleteAsync();
@@ -200,8 +185,7 @@ public class UserCommandService(
         }
 
         // Generate and return JWT token
-        var token = tokenService.GenerateToken(user);
-        Console.WriteLine($"[VerifyTwoFactor] Token generated for {command.Username}");
+        var token = tokenService.GenerateToken(user, await roleResolver.ResolveRoleAsync(user));
 
         return (user, token);
     }
@@ -215,7 +199,6 @@ public class UserCommandService(
      */
     public async Task Handle(EnableTwoFactorCommand command)
     {
-        Console.WriteLine($"[EnableTwoFactor] Enabling 2FA for {command.Username}");
 
         var user = await userRepository.FindByUsernameAsync(command.Username);
         if (user == null)
@@ -234,7 +217,6 @@ public class UserCommandService(
         userRepository.Update(user);
         await unitOfWork.CompleteAsync();
 
-        Console.WriteLine($"[EnableTwoFactor] 2FA enabled for {command.Username}");
     }
 
     /**
@@ -246,7 +228,6 @@ public class UserCommandService(
      */
     public async Task Handle(DisableTwoFactorCommand command)
     {
-        Console.WriteLine($"[DisableTwoFactor] Disabling 2FA for {command.Username}");
 
         var user = await userRepository.FindByUsernameAsync(command.Username);
         if (user == null)
@@ -257,6 +238,5 @@ public class UserCommandService(
         userRepository.Update(user);
         await unitOfWork.CompleteAsync();
 
-        Console.WriteLine($"[DisableTwoFactor] 2FA disabled for {command.Username}");
     }
 }

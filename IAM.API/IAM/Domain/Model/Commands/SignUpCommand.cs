@@ -5,7 +5,8 @@ namespace OsitoPolar.IAM.Service.Domain.Model.Commands;
  *     The sign up command
  * </summary>
  * <remarks>
- *     This command object includes the username and password to sign up
+ *     Username and password to sign up. Paid registration also passes the Stripe session that paid for the account
+ *     (stored so replays are idempotent) and the account type announced in the UserRegistered event.
  * </remarks>
  */
-public record SignUpCommand(string Username, string Password);
+public record SignUpCommand(string Username, string Password, string? RegistrationSessionId = null, string Role = "Owner");
